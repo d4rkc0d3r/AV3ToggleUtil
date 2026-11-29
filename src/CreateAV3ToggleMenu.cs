@@ -387,10 +387,7 @@ public class CreateAV3ToggleMenu : EditorWindow
             bool isMaterialSwap = IsMaterialSwapBinding(binding);
             Vector4 ValueField(Vector4 value)
             {
-                var prevIndent = EditorGUI.indentLevel;
-                EditorGUI.indentLevel = 0;
-                var rect = EditorGUILayout.GetControlRect(valueLayout);
-                EditorGUI.indentLevel = prevIndent;
+                var rect = GetControlRectWithoutIndent(valueLayout);
                 if (isVector)
                 {
                     return VectorField(rect, binding, value);
@@ -527,10 +524,7 @@ public class CreateAV3ToggleMenu : EditorWindow
 
     void ShowWarningIfBindingExists(EditorCurveBinding binding, params GUILayoutOption[] layoutOptions)
     {
-        var prevIndent = EditorGUI.indentLevel;
-        EditorGUI.indentLevel = 0;
-        var rect = EditorGUILayout.GetControlRect(layoutOptions);
-        EditorGUI.indentLevel = prevIndent;
+        var rect = GetControlRectWithoutIndent(layoutOptions);
         var existing = GetExistingAnimationsForBinding(binding);
         if (existing.Count > 0)
         {
@@ -795,10 +789,7 @@ public class CreateAV3ToggleMenu : EditorWindow
                     {
                         sceneValue = BitConverter.SingleToInt32Bits(sceneValue);
                     }
-                    var prevIndent = EditorGUI.indentLevel;
-                    EditorGUI.indentLevel = 0;
-                    var valueRect = EditorGUILayout.GetControlRect(width);
-                    EditorGUI.indentLevel = prevIndent;
+                    var valueRect = GetControlRectWithoutIndent(width);
                     var smallRect = valueRect;
                     smallRect.width = 80;
                     if (binding.propertyName.EndsWith(".r"))

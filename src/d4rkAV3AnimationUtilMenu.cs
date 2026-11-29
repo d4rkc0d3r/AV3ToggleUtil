@@ -271,12 +271,9 @@ public class d4rkAV3AnimationUtilMenu : EditorWindow
                     EditorGUI.showMixedValue = true;
                 }
                 var type = objects.Length == 0 || objects[0] == null ? typeof(UnityEngine.Object) : objects[0].GetType();
-                var prevIndent = EditorGUI.indentLevel;
-                EditorGUI.indentLevel = 0;
-                var rect = EditorGUILayout.GetControlRect(options);
+                var rect = GetControlRectWithoutIndent(options);
                 EditorGUI.ObjectField(rect, objects.Length >= 1 ? objects[0] : null, type, false);
                 GUI.Label(rect, new GUIContent("", tooltip));
-                EditorGUI.indentLevel = prevIndent;
                 EditorGUI.showMixedValue = false;
                 return;
             }

@@ -21,6 +21,18 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
         }
 
         /// <summary>
+        /// Returns a control rect at indent level 0 and restores the previous indent level afterwards.
+        /// </summary>
+        public static Rect GetControlRectWithoutIndent(params GUILayoutOption[] layoutOptions)
+        {
+            var prevIndent = EditorGUI.indentLevel;
+            EditorGUI.indentLevel = 0;
+            var rect = EditorGUILayout.GetControlRect(layoutOptions);
+            EditorGUI.indentLevel = prevIndent;
+            return rect;
+        }
+
+        /// <summary>
         /// Formats a parameter's declared value type, appending the signedness-prefixed bit width
         /// in parentheses for Int and Float parameters, e.g. "Int (u8)", "Float (s4)", "Bool".
         /// </summary>
