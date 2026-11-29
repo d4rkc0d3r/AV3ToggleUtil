@@ -313,6 +313,8 @@ public class CreateAV3ToggleMenu : EditorWindow
         var bindingInfo = bindings.Select(binding =>
         {
             var displayName = binding.propertyName.EndsWith(".r") || binding.propertyName.EndsWith(".x") ? binding.propertyName[..^2] : binding.propertyName;
+            if (displayName.StartsWith("material."))
+                displayName = "m." + displayName["material.".Length..];
             return new
             {
                 binding,
@@ -349,7 +351,9 @@ public class CreateAV3ToggleMenu : EditorWindow
     void DrawBindingsToToggle()
     {
         var bindingLayout = GUILayout.ExpandWidth(true);
-        const float valueColumnWidth = 200f;
+        const float smallColumnWidth = 80f;
+        float valueColumnWidth = bindingsToToggle.Any(b => b.Key.propertyName.EndsWith(".x"))
+            ? 200f : smallColumnWidth;
         var valueLayout = GUILayout.Width(valueColumnWidth);
         var invertLayout = GUILayout.Width(40);
         var removeButtonLayout = GUILayout.Width(20);
@@ -392,7 +396,7 @@ public class CreateAV3ToggleMenu : EditorWindow
                 {
                     return VectorField(rect, binding, value);
                 }
-                rect.width = 80;
+                rect.width = smallColumnWidth;
                 if (isColor)
                 {
                     return EditorGUI.ColorField(rect, GUIContent.none, value, false, true, true);
