@@ -312,7 +312,7 @@ public class CreateAV3ToggleMenu : EditorWindow
     {
         var bindingInfo = bindings.Select(binding =>
         {
-            var displayName = binding.propertyName.EndsWith(".r") ? binding.propertyName[..^2] : binding.propertyName;
+            var displayName = binding.propertyName.EndsWith(".r") || binding.propertyName.EndsWith(".x") ? binding.propertyName[..^2] : binding.propertyName;
             return new
             {
                 binding,
@@ -349,7 +349,8 @@ public class CreateAV3ToggleMenu : EditorWindow
     void DrawBindingsToToggle()
     {
         var bindingLayout = GUILayout.ExpandWidth(true);
-        var valueLayout = GUILayout.Width(80);
+        const float valueColumnWidth = 200f;
+        var valueLayout = GUILayout.Width(valueColumnWidth);
         var invertLayout = GUILayout.Width(40);
         var removeButtonLayout = GUILayout.Width(20);
         float spacing = 10;
@@ -382,16 +383,26 @@ public class CreateAV3ToggleMenu : EditorWindow
             using var horizontalScope = new EditorGUILayout.HorizontalScope();
             bool isToggle = IsBoolBinding(binding);
             bool isColor = binding.propertyName.EndsWith(".r");
+            bool isVector = binding.propertyName.EndsWith(".x");
             bool isMaterialSwap = IsMaterialSwapBinding(binding);
             Vector4 ValueField(Vector4 value)
             {
+                var prevIndent = EditorGUI.indentLevel;
+                EditorGUI.indentLevel = 0;
+                var rect = EditorGUILayout.GetControlRect(valueLayout);
+                EditorGUI.indentLevel = prevIndent;
+                if (isVector)
+                {
+                    return VectorField(rect, binding, value);
+                }
+                rect.width = 80;
                 if (isColor)
                 {
-                    return ColorField(value, valueLayout);
+                    return EditorGUI.ColorField(rect, GUIContent.none, value, false, true, true);
                 }
                 float newValue = isToggle
-                    ? EditorGUILayout.Toggle(value.x > 0.5f, valueLayout) ? 1 : 0
-                    : EditorGUILayout.FloatField(value.x, valueLayout);
+                    ? EditorGUI.Toggle(rect, value.x > 0.5f) ? 1 : 0
+                    : EditorGUI.FloatField(rect, value.x);
                 return new Vector4(newValue, 0, 0, 0);
             }
             Object MaterialField(Object value)
@@ -606,24 +617,52 @@ public class CreateAV3ToggleMenu : EditorWindow
         if (!name.EndsWith(".x") && !name.EndsWith(".r"))
             yield break;
         avatarGameObject ??= FindAvatarDescriptor(Target).gameObject;
-        var component = Target.GetComponent(binding.type);
-        var availableBindings = GetAnimatableBindings(component);
         var suffixes = name.EndsWith(".x") ? new[] { ".y", ".z", ".w" } : new[] { ".g", ".b", ".a" };
         foreach (var suffix in suffixes)
         {
             var vectorBinding = GetVectorBinding(binding, suffix);
-            if (availableBindings.Contains(vectorBinding))
+            if (AnimationUtility.GetFloatValue(avatarGameObject, vectorBinding, out _))
                 yield return vectorBinding;
         }
     }
 
-    Color ColorField(Color color, params GUILayoutOption[] layoutOptions)
+    Vector4 ReadCurrentVectorComponents(EditorCurveBinding binding, GameObject avatarGameObject = null)
     {
-        var prevIndent = EditorGUI.indentLevel;
-        EditorGUI.indentLevel = 0;
-        var rect = EditorGUILayout.GetControlRect(layoutOptions);
-        EditorGUI.indentLevel = prevIndent;
-        return EditorGUI.ColorField(rect, GUIContent.none, color, showEyedropper:false, showAlpha:true, hdr:true);
+        avatarGameObject ??= FindAvatarDescriptor(Target).gameObject;
+        var vectorBindings = GetRemainingVectorBindings(binding, avatarGameObject).ToArray();
+        var values = new Vector4();
+        if (AnimationUtility.GetFloatValue(avatarGameObject, binding, out var baseValue))
+            values.x = baseValue;
+        for (int i = 0; i < vectorBindings.Length; i++)
+        {
+            if (!AnimationUtility.GetFloatValue(avatarGameObject, vectorBindings[i], out var v))
+                continue;
+            switch (i)
+            {
+                case 0: values.y = v; break;
+                case 1: values.z = v; break;
+                case 2: values.w = v; break;
+            }
+        }
+        return values;
+    }
+
+    Vector4 VectorField(Rect rect, EditorCurveBinding binding, Vector4 value)
+    {
+        var componentCount = 1 + GetRemainingVectorBindings(binding).Count();
+        switch (componentCount)
+        {
+            case 4:
+                return EditorGUI.Vector4Field(rect, GUIContent.none, value);
+            case 3:
+                var v3 = EditorGUI.Vector3Field(rect, GUIContent.none, new Vector3(value.x, value.y, value.z));
+                return new Vector4(v3.x, v3.y, v3.z, value.w);
+            case 2:
+                var v2 = EditorGUI.Vector2Field(rect, GUIContent.none, new Vector2(value.x, value.y));
+                return new Vector4(v2.x, v2.y, value.z, value.w);
+            default:
+                return new Vector4(EditorGUI.FloatField(rect, GUIContent.none, value.x), value.y, value.z, value.w);
+        }
     }
 
     void OnGUI()
@@ -742,9 +781,10 @@ public class CreateAV3ToggleMenu : EditorWindow
                     }
                 }
                 ShowWarningIfBindingExists(binding, GUILayout.Width(20));
-                GUILayout.Label($"{(binding.propertyName.EndsWith(".r") ? binding.propertyName[..^2] : binding.propertyName)}", GUILayout.ExpandWidth(true));
+                GUILayout.Label($"{(binding.propertyName.EndsWith(".r") || binding.propertyName.EndsWith(".x") ? binding.propertyName[..^2] : binding.propertyName)}", GUILayout.ExpandWidth(true));
                 var avGO = descriptor.gameObject;
-                var width = GUILayout.Width(80);
+                const float valueWidth = 200f;
+                var width = GUILayout.Width(valueWidth);
                 if (IsMaterialSwapBinding(binding))
                 {
                     EditorGUILayout.ObjectField(GetCurrentMaterial(binding), typeof(Material), false, width);
@@ -755,27 +795,29 @@ public class CreateAV3ToggleMenu : EditorWindow
                     {
                         sceneValue = BitConverter.SingleToInt32Bits(sceneValue);
                     }
-                    var isToggle = IsBoolBinding(binding);
+                    var prevIndent = EditorGUI.indentLevel;
+                    EditorGUI.indentLevel = 0;
+                    var valueRect = EditorGUILayout.GetControlRect(width);
+                    EditorGUI.indentLevel = prevIndent;
+                    var smallRect = valueRect;
+                    smallRect.width = 80;
                     if (binding.propertyName.EndsWith(".r"))
                     {
-                        var vectorBindings = GetRemainingVectorBindings(binding, avGO).ToArray();
-                        var vectorValues = new float[4];
-                        for (int i = 0; i < 4; i++)
-                        {
-                            if (i == 0)
-                                vectorValues[i] = sceneValue;
-                            else if (i < vectorBindings.Length + 1)
-                                AnimationUtility.GetFloatValue(avGO, vectorBindings[i - 1], out vectorValues[i]);
-                        }
-                        ColorField(new Color(vectorValues[0], vectorValues[1], vectorValues[2], vectorValues[3]), width);
+                        var vectorValues = ReadCurrentVectorComponents(binding, avGO);
+                        EditorGUI.ColorField(smallRect, GUIContent.none, new Color(vectorValues.x, vectorValues.y, vectorValues.z, vectorValues.w), false, true, true);
                     }
-                    else if (isToggle)
+                    else if (binding.propertyName.EndsWith(".x"))
                     {
-                        GUILayout.Toggle(sceneValue > 0.5f, "", width);
+                        var vectorValues = ReadCurrentVectorComponents(binding, avGO);
+                        VectorField(valueRect, binding, vectorValues);
+                    }
+                    else if (IsBoolBinding(binding))
+                    {
+                        EditorGUI.Toggle(smallRect, sceneValue > 0.5f);
                     }
                     else
                     {
-                        GUILayout.Label($"{sceneValue}", width);
+                        EditorGUI.LabelField(smallRect, $"{sceneValue}");
                     }
                 }
                 if (shouldBeIncluded && !isAlreadyIncluded)
@@ -984,7 +1026,7 @@ public class CreateAV3ToggleMenu : EditorWindow
                     var prevColor = GUI.contentColor;
                     if (menu.controls.Count >= 8)
                         GUI.contentColor = Color.yellow;
-                    GUILayout.Label($"({menu.controls.Count}/8)", GUILayout.Width(30));
+                    GUILayout.Label($"({menu.controls.Count}/8)", GUILayout.Width(32));
                     GUI.contentColor = prevColor;
                 }
                 foreach (var control in menu.controls)
@@ -1022,8 +1064,6 @@ public class CreateAV3ToggleMenu : EditorWindow
             EditorGUIUtility.PingObject(fxLayerInfo);
     }
 
-    private static readonly HashSet<char> vectorChars = new() { 'x', 'y', 'z', 'w' };
-    
     private Dictionary<Component, List<EditorCurveBinding>> cachedAnimatableBindings = new();
     private List<EditorCurveBinding> GetAnimatableBindings(Component component) {
         if (cachedAnimatableBindings.TryGetValue(component, out var bindings))
@@ -1039,7 +1079,8 @@ public class CreateAV3ToggleMenu : EditorWindow
                 continue;
             if (animatableBinding.isPPtrCurve && !propName.StartsWith("m_Materials.Array.data["))
                 continue;
-            if (propName.Length > 2 && propName[^2] == '.' && vectorChars.Contains(propName[^1]))
+            if (propName.Length > 2 && propName[^2] == '.' &&
+                (propName[^1] == 'y' || propName[^1] == 'z' || propName[^1] == 'w'))
                 continue;
             bindings.Add(animatableBinding);
         }
