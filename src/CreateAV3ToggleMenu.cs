@@ -939,24 +939,23 @@ public class CreateAV3ToggleMenu : EditorWindow
             toggleOn.writeDefaultValues = false;
             toggleOn.hideFlags = HideFlags.HideInHierarchy;
 
-            var transitionToOn = new AnimatorStateTransition();
-            transitionToOn.canTransitionToSelf = false;
-            transitionToOn.destinationState = toggleOn;
-            transitionToOn.hasFixedDuration = true;
-            transitionToOn.hasExitTime = false;
-            transitionToOn.duration = 0.0f;
-            transitionToOn.AddCondition(AnimatorConditionMode.If, 0, effectiveParameterName);
-            transitionToOn.hideFlags = HideFlags.HideInHierarchy;
+            AnimatorStateTransition CreateTransition(AnimatorState to, AnimatorConditionMode conditionMode)
+            {
+                var t = new AnimatorStateTransition();
+                t.canTransitionToSelf = false;
+                t.destinationState = to;
+                t.hasFixedDuration = true;
+                t.hasExitTime = false;
+                t.duration = 0.0f;
+                t.AddCondition(conditionMode, 0, effectiveParameterName);
+                t.hideFlags = HideFlags.HideInHierarchy;
+                return t;
+            }
+
+            var transitionToOn = CreateTransition(toggleOn, AnimatorConditionMode.If);
             toggleOff.AddTransition(transitionToOn);
 
-            var transitionToOff = new AnimatorStateTransition();
-            transitionToOff.canTransitionToSelf = false;
-            transitionToOff.destinationState = toggleOff;
-            transitionToOff.hasFixedDuration = true;
-            transitionToOff.hasExitTime = false;
-            transitionToOff.duration = 0.0f;
-            transitionToOff.AddCondition(AnimatorConditionMode.IfNot, 0, effectiveParameterName);
-            transitionToOff.hideFlags = HideFlags.HideInHierarchy;
+            var transitionToOff = CreateTransition(toggleOff, AnimatorConditionMode.IfNot);
             toggleOn.AddTransition(transitionToOff);
 
             if (defaultToggleState)
