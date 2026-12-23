@@ -30,6 +30,13 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
         /// into <see cref="ApplyToAvatar"/>, which stores it here for the write helpers.</summary>
         private static float BakeTime;
 
+        /// <summary>One cached SerializedObject wrapper per write target during a bake. Multiple bindings
+        /// can write to properties of the same component (e.g. two constraint source weights), and every
+        /// write must go through the same wrapper: creating a fresh wrapper per write re-snapshots the
+        /// native serialized state and discards the edits a previous wrapper hasn't applied yet (only
+        /// the last binding would survive). Applied once per object after all bindings are written.</summary>
+        private static Dictionary<UnityEngine.Object, SerializedObject> _bakeSerialized;
+
         /// <summary>How conflicts (if any) are resolved in the bake popup; Cancel writes nothing.</summary>
         public enum BakeDecision
         {
@@ -89,7 +96,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
             public Renderer SourceRenderer; // renderer a shader property/swap binding belongs to (may equal WriteTarget)
             public UnityEngine.Material Material; // resolved material for shader property curves
             public UnityEngine.Object WriteTarget; // where the value will be written (component, GameObject or material)
-            public SerializedObject SerializedRoot;
             public SerializedProperty SerializedProperty;
             public bool IsObjectReference;
             public bool IsMaterialSwap; // m_Materials.Array.data[i]
@@ -230,6 +236,21 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
             return repoRoot;
         }
 
+        /// <summary>The (cached) SerializedObject that wraps a write target for this bake. Each distinct
+        /// object gets exactly one wrapper so its property edits accumulate across bindings. Falls back
+        /// to a throw-away wrapper when no bake is running (shouldn't happen during a bake).</summary>
+        private static SerializedObject GetBakeSerialized(UnityEngine.Object target)
+        {
+            if (_bakeSerialized == null)
+                return new SerializedObject(target);
+            if (!_bakeSerialized.TryGetValue(target, out var serialized))
+            {
+                serialized = new SerializedObject(target);
+                _bakeSerialized[target] = serialized;
+            }
+            return serialized;
+        }
+
         private static ParsedBinding ParseCurveBinding(AnimationClip clip, float time, Transform avatarRoot, EditorCurveBinding binding)
         {
             var parsed = new ParsedBinding { Binding = binding };
@@ -354,7 +375,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
                 return;
             }
 
-            parsed.SerializedRoot = serialized;
             parsed.SerializedProperty = property;
             parsed.WriteTarget = serializedTarget;
         }
@@ -560,6 +580,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
 
             Undo.SetCurrentGroupName("Bake Toggle Animation To Avatar");
             var undoGroup = Undo.GetCurrentGroup();
+            _bakeSerialized = new Dictionary<UnityEngine.Object, SerializedObject>();
 
             foreach (var binding in analysis.Bindings)
             {
@@ -581,6 +602,18 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
                     result.Applied++;
                 else
                     result.Skipped++;
+            }
+
+            // flush one shared SerializedObject per written target so all property edits of an object
+            // land together (edits never applied by a wrapper would be lost with it)
+            if (_bakeSerialized != null)
+            {
+                foreach (var serialized in _bakeSerialized.Values)
+                {
+                    serialized.ApplyModifiedPropertiesWithoutUndo();
+                    EditorUtility.SetDirty(serialized.targetObject);
+                }
+                _bakeSerialized = null;
             }
 
             Undo.CollapseUndoOperations(undoGroup);
@@ -611,13 +644,12 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
 
             if (binding.IsMaterialSwap)
             {
-                var serialized = new SerializedObject(targetObject);
+                var serialized = GetBakeSerialized(targetObject);
                 var materials = serialized.FindProperty("m_Materials");
                 if (materials == null || !materials.isArray || materials.arraySize == 0)
                     return false;
                 var index = Mathf.Clamp(binding.SwapSlot, 0, materials.arraySize - 1);
                 materials.GetArrayElementAtIndex(index).objectReferenceValue = binding.ObjectValue;
-                serialized.ApplyModifiedPropertiesWithoutUndo();
             }
             else if (binding.Material != null)
             {
@@ -625,13 +657,12 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
             }
             else if (binding.SerializedProperty != null)
             {
-                var serialized = binding.SerializedRoot ?? new SerializedObject(targetObject);
+                var serialized = GetBakeSerialized(targetObject);
                 var property = serialized.FindProperty(binding.SerializedProperty.propertyPath);
                 if (property == null)
                     return false;
                 if (!WritePropertyValue(clip, binding, property))
                     return false;
-                serialized.ApplyModifiedPropertiesWithoutUndo();
             }
             else
             {
