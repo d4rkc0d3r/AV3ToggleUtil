@@ -19,9 +19,10 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
     /// the materials a property curve would write to are checked for conflicts. A material is safe when
     /// (a) the only renderers on the avatar using it are ones the clip targets, and (b) none of the
     /// clip's renderers swaps its materials in the same clip (a swap could orphan or re-target the
-    /// baked value). Unsafe materials and bindings that can't be applied at all (unresolvable path,
-    /// missing property, unsupported object reference...) are gathered into a popup where the user can
-    /// cancel, skip just the conflicts, or override everything anyway.
+    /// baked value), and (c) the target object actually lives in a git repo. Unsafe materials,
+    /// bindings outside a git repo (untracked targets &amp; swap-in materials), and bindings that can't be
+    /// applied at all (unresolvable path, missing property, unsupported object reference...) are gathered
+    /// into a popup where the user can cancel, skip just the conflicts, or override everything anyway.
     /// </summary>
     public static class AV3ToggleBaker
     {
@@ -60,6 +61,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
                 Debug.Log($"[AV3 Toggle Bake] '{clip.name}' baked into '{avatarRoot.name}': " +
                           $"applied {result.Applied}, skipped {result.Skipped} " +
                           $"({analysis.UnsafeMaterials.Count} unsafe material(s), " +
+                          $"{analysis.UntrackedBindings.Count} untracked binding(s), " +
                           $"{analysis.FailedBindings.Count} unappliable binding(s))."));
 
             if (!analysis.AnyProblem)
@@ -104,6 +106,21 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
             public readonly List<string> Reasons = new();
         }
 
+        /// <summary>One un-git-tracked binding: which binding it is (path -&gt; property) and why it's
+        /// untracked (scene file, material asset, swapped-in asset outside a repo...). A binding can be
+        /// flagged once per failing check, so several entries may share the same description.</summary>
+        public sealed class UntrackedTargets
+        {
+            public readonly string Description;
+            public readonly string Reason;
+
+            public UntrackedTargets(string description, string reason)
+            {
+                Description = description;
+                Reason = reason;
+            }
+        }
+
         /// <summary>A binding that can't be applied at all.</summary>
         public sealed class FailedBinding
         {
@@ -116,8 +133,9 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
         {
             internal readonly List<ParsedBinding> Bindings = new();
             public readonly List<UnsafeMaterial> UnsafeMaterials = new();
+            public readonly List<UntrackedTargets> UntrackedBindings = new();
             public readonly List<FailedBinding> FailedBindings = new();
-            public bool AnyProblem => UnsafeMaterials.Count > 0 || FailedBindings.Count > 0;
+            public bool AnyProblem => UnsafeMaterials.Count > 0 || UntrackedBindings.Count > 0 || FailedBindings.Count > 0;
         }
 
         private static Analysis Analyze(AnimationClip clip, float time, Transform avatarRoot)
@@ -133,7 +151,83 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
                 AddParsed(analysis, ParseObjectReferenceBinding(clip, time, avatarRoot, binding));
 
             DetectMaterialConflicts(analysis);
+            DetectGitConflicts(analysis);
             return analysis;
+        }
+
+        // ---------------------------------------------------------------------------------------------
+        // Git tracking detection
+        // ---------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Bindings whose edits can't be reverted through git: component/GameObject bindings (and the
+        /// renderers a material swap writes onto, which is the serialized m_Materials array in the
+        /// scene) outside a git repo's scene file, shader property bindings whose target material asset
+        /// is outside one, and material swap bindings whose incoming material asset is outside one.
+        /// A binding can fail several of these at once; all reasons are collected.
+        /// </summary>
+        private static void DetectGitConflicts(Analysis analysis)
+        {
+            foreach (var binding in analysis.Bindings)
+            {
+                if (binding.Failure != null)
+                    continue; // unappliable bindings are reported separately
+                var target = binding.WriteTarget as UnityEngine.Object;
+                if (target == null)
+                    continue;
+
+                if (binding.Material != null)
+                {
+                    // the baked value lands on the material asset: is that asset inside a repo?
+                    if (GetRepoRootForAsset(AssetDatabase.GetAssetPath(binding.Material)) == null)
+                        analysis.UntrackedBindings.Add(new UntrackedTargets(DescribeBinding(binding.Binding),
+                            $"the target material '{binding.Material.name}' is not in a git repo"));
+                    continue; // only the material asset is modified here, no scene write happens
+                }
+
+                if (binding.IsMaterialSwap && binding.ObjectValue is UnityEngine.Material swapAsset)
+                {
+                    // the swap references another material: that asset should be versioned too
+                    if (GetRepoRootForAsset(AssetDatabase.GetAssetPath(swapAsset)) == null)
+                        analysis.UntrackedBindings.Add(new UntrackedTargets(DescribeBinding(binding.Binding),
+                            $"the swapped-in material '{swapAsset.name}' is not in a git repo"));
+                }
+
+                // every other write (components, GameObjects, and the m_Materials array a swap writes
+                // onto the renderer) lands in the scene file: that's what gets modified, so it needs
+                // its own repo check on top of any asset checks above
+                var scenePath = GetSceneFilePath(target);
+                if (scenePath != null && AV3Helper.GetGitRepoRoot(scenePath) == null)
+                    analysis.UntrackedBindings.Add(new UntrackedTargets(DescribeBinding(binding.Binding),
+                        $"the scene file '{System.IO.Path.GetFileName(scenePath)}' is not in a git repo"));
+            }
+        }
+
+        /// <summary>Path of the scene file the written object lives in, null when the object isn't a
+        /// scene one (materials, assets...). Swaps write onto a renderer (a Component), whose
+        /// GameObject sits in the scene file.</summary>
+        private static string GetSceneFilePath(UnityEngine.Object target)
+        {
+            if (target is Component component)
+                return component.gameObject.scene.path;
+            if (target is GameObject gameObject)
+                return gameObject.scene.path;
+            return null;
+        }
+
+        /// <summary>Root of the git repo containing the given asset path (never above the project root),
+        /// null when it isn't in one. Results cached per analysis.</summary>
+        private static Dictionary<string, string> _repoRootCache = new();
+
+        private static string GetRepoRootForAsset(string assetPath)
+        {
+            if (string.IsNullOrEmpty(assetPath))
+                return null;
+            if (_repoRootCache.TryGetValue(assetPath, out var cached))
+                return cached;
+            var repoRoot = AV3Helper.ResolveAssetRepoInfo(assetPath).repoRoot;
+            _repoRootCache[assetPath] = repoRoot;
+            return repoRoot;
         }
 
         private static ParsedBinding ParseCurveBinding(AnimationClip clip, float time, Transform avatarRoot, EditorCurveBinding binding)
@@ -163,10 +257,11 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
                 }
 
                 var materials = renderer.sharedMaterials; // cached: the property returns a copy per access
+                var shaderProperty = GetShaderPropertyName(binding.propertyName);
                 UnityEngine.Material match = null;
                 for (int i = 0; i < materials.Length; i++)
                 {
-                    if (materials[i] != null && materials[i].HasProperty(binding.propertyName))
+                    if (materials[i] != null && materials[i].HasProperty(shaderProperty))
                     {
                         match = materials[i];
                         break;
@@ -175,7 +270,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
 
                 if (match == null)
                 {
-                    parsed.Failure = $"no material on '{target.name}' has the shader property '{binding.propertyName}'";
+                    parsed.Failure = $"no material on '{target.name}' has the shader property '{shaderProperty}'";
                     return parsed;
                 }
 
@@ -285,10 +380,41 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
             return $"{path} -> {binding.propertyName}";
         }
 
+        /// <summary>Prefix this package's material animation clips use for shader property curves
+        /// (e.g. "material._Color", optionally with ".r"/".x" component suffixes).</summary>
+        private const string MaterialPropertyPrefix = "material.";
+
         /// <summary>Whether a curve's property name is a shader property the animation routes into a
-        /// material (e.g. "_Color", "_BaseMap") instead of a transform/GameObject field.</summary>
-        private static bool IsShaderPropertyBinding(string propertyName) =>
-            !string.IsNullOrEmpty(propertyName) && propertyName.Length > 1 && propertyName[0] == '_';
+        /// material instead of a transform/GameObject field. Covers both the plain shader property
+        /// convention ("_Color", "_BaseMap") and this package's "material.PROPERTYNAME" convention
+        /// (with optional ".r"/".x" component suffixes).</summary>
+        private static bool IsShaderPropertyBinding(string propertyName)
+        {
+            if (string.IsNullOrEmpty(propertyName))
+                return false;
+            if (propertyName.StartsWith(MaterialPropertyPrefix))
+                return propertyName.Length > MaterialPropertyPrefix.Length;
+            return propertyName.Length > 1 && propertyName[0] == '_';
+        }
+
+        /// <summary>The plain shader property name for a curve binding, e.g. "material._Color" and
+        /// "material._Color.r" both resolve to "_Color", "_BaseMap_ST" stays as-is.</summary>
+        private static string GetShaderPropertyName(string propertyName)
+        {
+            string name = propertyName;
+            if (!string.IsNullOrEmpty(name) && name.StartsWith(MaterialPropertyPrefix))
+                name = name.Substring(MaterialPropertyPrefix.Length);
+
+            int dotIndex = name.LastIndexOf('.');
+            if (dotIndex > 0)
+            {
+                string suffix = name.Substring(dotIndex + 1);
+                if (suffix.Length == 1 && "rgbaxyzw".Contains(suffix[0]))
+                    name = name.Substring(0, dotIndex);
+            }
+
+            return name;
+        }
 
         // ---------------------------------------------------------------------------------------------
         // Material conflict detection
@@ -428,6 +554,9 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
             var unsafeMaterials = new HashSet<UnityEngine.Material>();
             foreach (var conflict in analysis.UnsafeMaterials)
                 unsafeMaterials.Add(conflict.Material);
+            var untrackedBindings = new HashSet<string>();
+            foreach (var untracked in analysis.UntrackedBindings)
+                untrackedBindings.Add(untracked.Description);
 
             Undo.SetCurrentGroupName("Bake Toggle Animation To Avatar");
             var undoGroup = Undo.GetCurrentGroup();
@@ -440,7 +569,9 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
                     continue;
                 }
 
-                if (decision == BakeDecision.SkipConflicts && binding.Material != null && unsafeMaterials.Contains(binding.Material))
+                if (decision == BakeDecision.SkipConflicts &&
+                    (binding.Material != null && unsafeMaterials.Contains(binding.Material) ||
+                     untrackedBindings.Contains(DescribeBinding(binding.Binding))))
                 {
                     result.Skipped++;
                     continue;
@@ -518,7 +649,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
         private static void WriteMaterialProperty(AnimationClip clip, ParsedBinding binding)
         {
             var material = binding.Material;
-            var propertyName = binding.Binding.propertyName;
+            var propertyName = GetShaderPropertyName(binding.Binding.propertyName);
             var value = EvaluateCurve(clip, binding.Binding, BakeTime);
             if (material == null || value == null)
                 return;
@@ -669,9 +800,12 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
                 return null;
             }
 
-            if (IsColorPropertyName(binding.propertyName))
+            // name heuristics run on the plain shader property name so that this package's
+            // "material."-prefixed bindings ("material._Color") are detected too
+            var shaderProperty = GetShaderPropertyName(binding.propertyName);
+            if (IsColorPropertyName(shaderProperty))
                 return EvaluateColor(clip, binding, time);
-            if (IsVectorPropertyName(binding.propertyName))
+            if (IsVectorPropertyName(shaderProperty))
                 return EvaluateVector(clip, binding, time);
 
             return curve.Evaluate(time);
@@ -756,6 +890,20 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
 
                 EditorGUILayout.LabelField("Baking", EditorStyles.boldLabel);
                 EditorGUILayout.LabelField($"Clip '{_clipName}': the values below will be applied to the avatar.");
+
+                if (_analysis.UntrackedBindings.Count > 0)
+                {
+                    EditorGUILayout.Space(4);
+                    EditorGUILayout.LabelField("These edits aren't in a git repo:", EditorStyles.boldLabel);
+                    EditorGUILayout.LabelField("Without a repo they can't be reverted through git (only session Undo).", EditorStyles.miniLabel);
+                    for (int i = 0; i < Mathf.Min(_analysis.UntrackedBindings.Count, MaxLines); i++)
+                    {
+                        var untracked = _analysis.UntrackedBindings[i];
+                        EditorGUILayout.LabelField($"{untracked.Description}: {untracked.Reason}", EditorStyles.wordWrappedMiniLabel);
+                    }
+                    if (_analysis.UntrackedBindings.Count > MaxLines)
+                        EditorGUILayout.LabelField($"...and {_analysis.UntrackedBindings.Count - MaxLines} more");
+                }
 
                 if (_analysis.UnsafeMaterials.Count > 0)
                 {
