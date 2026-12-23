@@ -651,7 +651,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
         /// curve) or rows that can't be scene-read (PPtr references) are ignored.
         /// When differences is non-null, each row whose clip value differs from the scene (or whose
         /// scene value can't be read) is listed for the header tooltip.</summary>
-        private static bool StateMatchesScene(MultiToggleInfo info, MultiToggleStateEntry entry, Transform avatarRoot, StringBuilder differences = null)
+        private static bool StateMatchesScene(MultiToggleInfo info, MultiToggleStateEntry entry, Transform avatarRoot, bool sceneValuesReadable, StringBuilder differences = null)
         {
             if (avatarRoot == null)
                 return false;
@@ -659,12 +659,19 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             var bindings = AnimationUtility.GetCurveBindings(entry.clip);
             var objectBindings = AnimationUtility.GetObjectReferenceCurveBindings(entry.clip);
             var allMatch = true;
+            var unreadableRows = 0;
 
             foreach (var row in info.rows)
             {
                 row.perState.TryGetValue(entry.clip.GetInstanceID(), out var cell);
                 if (!cell.hasValue)
                     continue; // no value in this state -> nothing to compare
+
+                if (row.isObjectReference || cell.isPPtr)
+                {
+                    // object references aren't scene-readable; they neither match nor block anything
+                    continue;
+                }
 
                 if (row.isMaterialSwap)
                 {
@@ -676,32 +683,30 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                         allMatch = false;
                         differences?.AppendLine($"{row.path} | {row.propertyName}: clip={(clipMaterial != null ? clipMaterial.name : "null")} scene={(current != null ? current.name : "null/unreadable")}");
                     }
+                    continue;
                 }
-                else if (row.isObjectReference || cell.isPPtr)
+
+                var binding = FindBinding(bindings, row);
+                if (binding.path == null)
+                    continue;
+
+                if (!TryGetSceneFloatValue(avatarRoot, binding, out var sceneValue))
                 {
-                    continue; // other reference rows: no reliable scene value to compare
+                    allMatch = false;
+                    unreadableRows++;
+                    differences?.AppendLine($"{row.path} | {row.propertyName}: scene value unreadable");
+                    continue;
                 }
-                else
+
+                if (!Mathf.Approximately(GetCellCurveValue(entry.clip, binding), sceneValue))
                 {
-                    var binding = FindBinding(bindings, row);
-                    if (binding.path == null)
-                        continue;
-
-                    if (!TryGetSceneFloatValue(avatarRoot, binding, out var sceneValue))
-                    {
-                        allMatch = false;
-                        differences?.AppendLine($"{row.path} | {row.propertyName}: scene value unreadable");
-                        continue;
-                    }
-
-                    if (!Mathf.Approximately(GetCellCurveValue(entry.clip, binding), sceneValue))
-                    {
-                        allMatch = false;
-                        differences?.AppendLine($"{row.path} | {row.propertyName}: clip={FormatValue(GetCellCurveValue(entry.clip, binding))} scene={FormatValue(sceneValue)}");
-                    }
+                    allMatch = false;
+                    differences?.AppendLine($"{row.path} | {row.propertyName}: clip={FormatValue(GetCellCurveValue(entry.clip, binding))} scene={FormatValue(sceneValue)}");
                 }
             }
 
+            // "Copy From Avatar" only makes sense when every curve value can be read from the scene
+            sceneValuesReadable = unreadableRows == 0;
             return allMatch;
         }
 
@@ -1006,7 +1011,8 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             for (int i = 0; i < info.states.Count; i++)
             {
                 var entry = info.states[i];
-                var matchesScene = StateMatchesScene(info, entry, avatarRoot, sceneDifferences);
+                var readable = true;
+                var matchesScene = StateMatchesScene(info, entry, avatarRoot, readable, sceneDifferences);
                 var stateLabel = $"{GetShortStateName(info.states, entry.name)} ({entry.toggleId})";
                 var diffText = sceneDifferences.ToString();
                 sceneDifferences.Clear();
@@ -1029,6 +1035,10 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                     var clip = entry.clip;
                     var menu = new GenericMenu();
                     menu.AddItem(new GUIContent("Apply To Avatar"), false, () => AV3ToggleBaker.ApplyToAvatar(clip, 0f, avatarRoot));
+                    if (readable)
+                        menu.AddItem(new GUIContent("Copy From Avatar"), false, () => CopyStateFromAvatar(info, entry, avatarRoot));
+                    else
+                        menu.AddDisabledItem(new GUIContent("Copy From Avatar (some values unreadable)"));
                     menu.ShowAsContext();
                 }
 
@@ -1216,6 +1226,43 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             AnimationUtility.SetObjectReferenceCurve(clip, binding, newKeyframes);
             EditorUtility.SetDirty(clip);
             Repaint();
+        }
+
+        /// <summary>
+        /// Write every scene value readable into the clip of one multi-state entry: curve rows via their
+        /// current scene float value, material swap rows via the current material assignment.
+        /// </summary>
+        private void CopyStateFromAvatar(MultiToggleInfo info, MultiToggleStateEntry entry, Transform avatarRoot)
+        {
+            var clip = entry.clip;
+            foreach (var row in info.rows)
+            {
+                if (!row.perState.TryGetValue(clip.GetInstanceID(), out var cell) || !cell.hasValue || cell.isPPtr)
+                    continue;
+
+                if (row.isMaterialSwap)
+                {
+                    var material = GetCurrentMaterialAt(avatarRoot, row);
+                    if (material != null)
+                        SetClipObjectReferenceValue(clip, row, material);
+                }
+                else
+                {
+                    var bindings = AnimationUtility.GetCurveBindings(clip);
+                    var binding = FindBinding(bindings, row);
+                    if (binding.path == null)
+                    {
+                        Debug.LogWarning($"[AV3 Toggle Multi] No matching binding '{row.propertyName}' in {clip.name}");
+                        continue;
+                    }
+                    if (!TryGetSceneFloatValue(avatarRoot, binding, out var value))
+                    {
+                        Debug.LogWarning($"[AV3 Toggle Multi] Could not read '{row.path}/{row.propertyName}' from the scene");
+                        continue;
+                    }
+                    SetClipCellValue(clip, row, value);
+                }
+            }
         }
 
         private static string FormatValue(float value)
