@@ -670,10 +670,22 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             {
                 var entry = info.states[i];
                 var tooltip = info.kind == ToggleKind.StateMachine
-                    ? $"State: {entry.name}{Environment.NewLine}Value: {entry.toggleId}{Environment.NewLine}Clip: {entry.clip.name}"
-                    : $"Blend Tree: {info.treeStateName}{Environment.NewLine}Clip: {entry.name}{Environment.NewLine}Threshold: {entry.toggleId} (parameter: {info.toggleParameter})";
+                    ? $"State: {entry.name}{Environment.NewLine}Value: {entry.toggleId}{Environment.NewLine}Clip: {entry.clip.name}{Environment.NewLine}Right-click: apply this clip's values to the avatar"
+                    : $"Blend Tree: {info.treeStateName}{Environment.NewLine}Clip: {entry.name}{Environment.NewLine}Threshold: {entry.toggleId} (parameter: {info.toggleParameter}){Environment.NewLine}Right-click: apply this clip's values to the avatar";
                 var headerContent = new GUIContent($"{GetShortStateName(info.states, entry.name)} ({entry.toggleId})", tooltip);
-                GUI.Label(new Rect(headerX, headerCell.y, columnWidths[i], headerCell.height), headerContent, EditorStyles.boldLabel);
+                var stateHeaderRect = new Rect(headerX, headerCell.y, columnWidths[i], headerCell.height);
+                GUI.Label(stateHeaderRect, headerContent, EditorStyles.boldLabel);
+
+                // right-clicking the column header bakes this state's clip into the live avatar (values at t=0)
+                if (Event.current.type == EventType.ContextClick && stateHeaderRect.Contains(Event.current.mousePosition))
+                {
+                    Event.current.Use();
+                    var clip = entry.clip;
+                    var menu = new GenericMenu();
+                    menu.AddItem(new GUIContent("Apply To Avatar"), false, () => AV3ToggleBaker.ApplyToAvatar(clip, 0f, avatarRoot));
+                    menu.ShowAsContext();
+                }
+
                 headerX += columnWidths[i] + ColumnPadding;
             }
 
