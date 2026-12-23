@@ -597,13 +597,14 @@ namespace d4rkpl4y3r.AV3ToggleUtil
         /// The full avatar path to show in the tooltip of a constraint source-slot row, with the matching
         /// replacement label (same rules as the property cell). Null when the row is not such a slot.
         /// </summary>
-        private static string TryGetConstraintSourceTooltip(Transform avatarRoot, BindingRow row, out string label)
+        private static string TryGetConstraintSourceTooltip(Transform avatarRoot, BindingRow row, out string label, out Transform sourceTransform)
         {
             string path = null;
+            sourceTransform = null;
             if (ResolveBindingTarget(avatarRoot, row) is VRC.Dynamics.VRCConstraintBase constraint &&
                 TryGetConstraintSourceSlot(row.bindType, row.propertyName, out var sourceSlot))
             {
-                var sourceTransform = GetConstraintSourceTransform(constraint, sourceSlot);
+                sourceTransform = GetConstraintSourceTransform(constraint, sourceSlot);
                 path = sourceTransform == null ? null : GetTransformPath(avatarRoot, sourceTransform);
             }
             label = path != null ? GetPropertyLabel(avatarRoot, row) : null;
@@ -716,7 +717,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
 
             // a source-slot curve of a VRC constraint shows the label with the source transform's name in
             // place of the slot; the tooltip keeps the raw property + full path
-            var sourcePath = TryGetConstraintSourceTooltip(avatarRoot, row, out var sourceLabel);
+            var sourcePath = TryGetConstraintSourceTooltip(avatarRoot, row, out var sourceLabel, out var sourceTransform);
             var propertyLabel = sourceLabel ?? row.propertyName;
             var propertyTooltip = sourceLabel != null ? $"{row.propertyName}{Environment.NewLine}{sourcePath}" : null;
 
@@ -726,6 +727,11 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                 GUI.Label(propertyRect, new GUIContent(propertyLabel, propertyTooltip));
             else
                 GUI.Label(propertyRect, propertyLabel);
+
+            if (sourceTransform != null && ClickableLastRect())
+            {
+                EditorGUIUtility.PingObject(sourceTransform.gameObject);
+            }
 
             x += propertyWidth + ColumnPadding;
             for (int i = 0; i < info.states.Count; i++)
