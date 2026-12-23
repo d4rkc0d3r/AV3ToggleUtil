@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using d4rkpl4y3r.AV3ToggleUtil.Util;
 using UnityEditor;
 using UnityEditor.Animations;
@@ -72,7 +73,12 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             public string display;
             public bool boolValue;
             public UnityEngine.Object reference;
+            public bool isPPtr; // texture/reference curve (isPPtrCurve): can't be read off the live avatar scene value
         }
+
+        /// <summary>Header label color for a state whose every value already matches the live scene.
+        /// Light desaturated green.</summary>
+        private static readonly Color SceneMatchHeaderColor = new Color(0.66f, 0.90f, 0.66f);
 
         private enum ToggleKind
         {
@@ -102,7 +108,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             if (stateMachine == null)
                 return null;
 
-            // The owning controller declares the parameter types
             var parameters = controller?.parameters ?? Array.Empty<AnimatorControllerParameter>();
             var intParameters = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < parameters.Length; i++)
@@ -111,7 +116,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                     intParameters.Add(parameters[i].name);
             }
 
-            // Every state contained directly in this machine (any-state transitions only target direct children here)
             var children = stateMachine.states ?? Array.Empty<ChildAnimatorState>();
             var states = new List<AnimatorState>(children.Length);
             var stateIds = new HashSet<int>(children.Length);
@@ -127,7 +131,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             if (states.Count == 0)
                 return null;
 
-            // a multi toggle's states don't transition anywhere on their own (they're purely driven by the toggle)
+            // states must not transition anywhere on their own (they're purely driven by the toggle)
             for (int i = 0; i < states.Count; i++)
             {
                 var outgoing = states[i].transitions ?? Array.Empty<AnimatorStateTransition>();
@@ -135,15 +139,13 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                     return null;
             }
 
-            // The any-state transitions that target the machine's own states are its toggle transitions:
-            // each must carry exactly one condition, an int parameter == value
-            var targetInfo = new Dictionary<int, (int toggleId, string parameter)>(); // destination instance id -> info
+            var targetInfo = new Dictionary<int, (int toggleId, string parameter)>();
             var anyTransitions = stateMachine.anyStateTransitions ?? Array.Empty<AnimatorStateTransition>();
             for (int i = 0; i < anyTransitions.Length; i++)
             {
                 var transition = anyTransitions[i];
                 if (transition == null || transition.destinationState == null)
-                    continue; // exit transitions and other non-state targets aren't toggle transitions
+                    continue;
 
                 var destId = transition.destinationState.GetInstanceID();
                 if (!stateIds.Contains(destId))
@@ -151,25 +153,25 @@ namespace d4rkpl4y3r.AV3ToggleUtil
 
                 var conditions = transition.conditions;
                 if (conditions == null || conditions.Length != 1)
-                    return null; // multiple (or zero) conditions disqualify
+                    return null;
 
                 var cond = conditions[0];
                 if (cond.mode != AnimatorConditionMode.Equals
                     || string.IsNullOrEmpty(cond.parameter)
                     || !intParameters.Contains(cond.parameter))
-                    return null; // the toggle condition must be an int parameter == check
+                    return null;
 
                 if (targetInfo.TryGetValue(destId, out var existing))
                 {
                     if (!string.Equals(existing.parameter, cond.parameter, StringComparison.Ordinal))
                         return null;
-                    continue; // same destination targeted twice -> rejected below (not every state is targeted)
+                    continue;
                 }
 
                 targetInfo[destId] = (Mathf.RoundToInt(cond.threshold), cond.parameter);
             }
 
-            // every state targeted exactly once, all with differently-valued conditions on the same int parameter
+            // every state targeted exactly once, on the same int parameter with different values
             if (targetInfo.Count != states.Count)
                 return null;
 
@@ -180,12 +182,11 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                 if (toggleParameter == null)
                     toggleParameter = entry.Value.parameter;
                 else if (!string.Equals(toggleParameter, entry.Value.parameter, StringComparison.Ordinal))
-                    return null; // transitions use different int parameters
+                    return null;
                 if (!usedIds.Add(entry.Value.toggleId))
-                    return null; // two states use the same value
+                    return null;
             }
 
-            // every state's motion must be a single (no blend tree) AnimationClip with effectively constant curves
             var info = new MultiToggleInfo
             {
                 kind = ToggleKind.StateMachine,
@@ -197,10 +198,10 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             {
                 var state = states[i];
                 if (!(state.motion is AnimationClip clip))
-                    return null; // no motion, a blend tree, etc.
+                    return null;
 
                 if (!IsEffectivelyConstant(clip))
-                    return null; // an animated (non-constant) curve disqualifies
+                    return null;
 
                 info.states.Add(new MultiToggleStateEntry(state.name, clip, targetInfo[state.GetInstanceID()].toggleId));
                 CollectStateBindings(clip, clip.GetInstanceID(), info.rows, rowIndexOf);
@@ -232,13 +233,13 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             if (tree.blendType != BlendTreeType.Simple1D)
                 return null;
             if (tree.useAutomaticThresholds)
-                return null; // automatic thresholds aren't stable integer steps
+                return null;
             if (IsNormalizedBlendTree(tree))
-                return null; // normalized values remap the thresholds, so they're no longer literal parameter values
+                return null;
 
             var children = tree.children ?? Array.Empty<ChildMotion>();
             if (children.Length < 2)
-                return null; // a single child isn't a toggle
+                return null;
 
             float previousThreshold = float.NegativeInfinity;
             var seenThresholds = new HashSet<float>();
@@ -246,12 +247,11 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             {
                 var child = children[i];
                 if (!(child.motion is AnimationClip clip))
-                    return null; // nested blend trees aren't supported
+                    return null;
 
                 if (float.IsNaN(child.threshold) || float.IsInfinity(child.threshold))
                     return null;
 
-                // the thresholds must be exact (non fractional) and strictly increasing
                 if (child.threshold != Mathf.RoundToInt(child.threshold))
                     return null;
                 if (child.threshold <= previousThreshold)
@@ -274,7 +274,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                 var child = children[i];
                 var clip = (AnimationClip)child.motion;
                 if (!IsEffectivelyConstant(clip))
-                    return null; // an animated (non-constant) curve disqualifies
+                    return null;
 
                 info.states.Add(new MultiToggleStateEntry(clip.name, clip, Mathf.RoundToInt(child.threshold)));
                 CollectStateBindings(clip, clip.GetInstanceID(), info.rows, rowIndexOf);
@@ -310,7 +310,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
         /// <summary>True when every float/int curve of the clip holds one single value across all of its keys.</summary>
         private static bool IsEffectivelyConstant(AnimationClip clip)
         {
-            // GetCurveBindings covers every non-PPtr curve (float, int, bool, quaternion) of the clip
             var bindings = AnimationUtility.GetCurveBindings(clip);
             for (int i = 0; i < bindings.Length; i++)
             {
@@ -333,6 +332,17 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             return true;
         }
 
+        /// <summary>The curve's value for a state at a constant time (the clips are verified to have
+        /// effectively constant curves, but any curve can have changed since): clamps into the curve's
+        /// key range so a curve edited away from t=0 still yields its edge value.</summary>
+        private static float GetCellCurveValue(AnimationClip clip, EditorCurveBinding binding)
+        {
+            var curve = AnimationUtility.GetEditorCurve(clip, binding);
+            if (curve == null || curve.length <= 0f)
+                return 0f;
+            return curve.Evaluate(Mathf.Clamp(0f, curve.keys[0].time, curve.keys[curve.length - 1].time));
+        }
+
         /// <summary>Add the clip's curve &amp; object reference bindings to the row set, filling this state's cell for each row.</summary>
         private static void CollectStateBindings(AnimationClip clip, int stateId, List<BindingRow> rows, Dictionary<string, int> rowIndexOf)
         {
@@ -340,8 +350,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             for (int i = 0; i < bindings.Length; i++)
             {
                 var binding = bindings[i];
-                if (binding.isPPtrCurve)
-                    continue; // texture / PPtr swaps aren't tracked yet
+                var isPPtr = binding.isPPtrCurve;
 
                 var key = $"{binding.path}|{binding.propertyName}|{binding.type.FullName}";
                 if (!rowIndexOf.TryGetValue(key, out var rowIndex))
@@ -357,28 +366,34 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                     });
                 }
 
-                // the curve is effectively constant (verified at detection), any key does
-                var curve = AnimationUtility.GetEditorCurve(clip, binding);
-                if (curve != null && curve.keys.Length > 0)
+                if (!isPPtr)
                 {
-                    float value = curve.keys[curve.keys.Length - 1].value;
-                    rows[rowIndex].perState[stateId] = new BindingCell
+                    var curve = AnimationUtility.GetEditorCurve(clip, binding);
+                    if (curve != null && curve.keys.Length > 0)
                     {
-                        hasValue = true,
-                        // bools are rendered as checkboxes from boolValue, everything else as formatted text
-                        boolValue = value != 0f,
-                        display = rows[rowIndex].isBool ? null : FormatValue(value),
-                    };
-                    continue;
-                }
+                        float value = GetCellCurveValue(clip, binding);
+                        rows[rowIndex].perState[stateId] = new BindingCell
+                        {
+                            hasValue = true,
+                            boolValue = value != 0f,
+                            display = rows[rowIndex].isBool ? null : FormatValue(value),
+                        };
+                        continue;
+                    }
 
-                rows[rowIndex].perState[stateId] = default; // unresolvable curve value
+                    rows[rowIndex].perState[stateId] = default;
+                }
+                else
+                {
+                    rows[rowIndex].perState[stateId] = new BindingCell { hasValue = false, isPPtr = true };
+                }
             }
 
             var objectBindings = AnimationUtility.GetObjectReferenceCurveBindings(clip);
             for (int i = 0; i < objectBindings.Length; i++)
             {
                 var binding = objectBindings[i];
+                var isMaterialSwap = IsMaterialSwapBinding(binding);
                 var key = $"OBJ:{binding.path}|{binding.propertyName}|{binding.type.FullName}";
                 if (!rowIndexOf.TryGetValue(key, out var rowIndex))
                 {
@@ -390,7 +405,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                         bindType = binding.type,
                         propertyName = binding.propertyName,
                         isObjectReference = true,
-                        isMaterialSwap = IsMaterialSwapBinding(binding),
+                        isMaterialSwap = isMaterialSwap,
                     });
                 }
 
@@ -434,10 +449,10 @@ namespace d4rkpl4y3r.AV3ToggleUtil
 
                     var tree = state.motion as BlendTree;
                     if (tree == null)
-                        continue; // only trees that are directly the motion of a state
+                    continue;
 
-                    if (!seenTrees.Add(tree.GetInstanceID()))
-                        continue; // same tree assigned to multiple states -> one entry
+                if (!seenTrees.Add(tree.GetInstanceID()))
+                    continue; // dedupe trees shared by multiple states
 
                     var treeInfo = AnalyzeMultiToggleBlendTree(tree, state.name);
                     if (treeInfo != null)
@@ -463,8 +478,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             return results;
         }
 
-        // Widths of the table columns (kept in consts for easy tweaking)
-        // the state columns hold editable fields, so they're a bit wider than plain text would need
         private const float ColumnWidthMin = 90f;
         private const float ColumnWidthMax = 130f;
         private const float ColumnTextPadding = 6f;
@@ -530,7 +543,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                     return name.Substring(p);
             }
 
-            return name; // no position where every name starts a word
+            return name;
         }
 
         /// <summary>
@@ -558,8 +571,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                 var pathSize = GUI.skin.label.CalcSize(GetPathContent(row.path));
                 pathWidth = Mathf.Max(pathWidth, Mathf.Clamp(pathSize.x + ColumnTextPadding, PathColumnWidthMin, PathColumnWidthMax));
 
-                // use the displayed label (a constraint source row shows the source transform's name,
-                // everything else shows the raw property name) so the column is wide enough for it
                 var propertyLabel = GetPropertyLabel(avatarRoot, row) ?? row.propertyName;
                 var propertySize = GUI.skin.label.CalcSize(new GUIContent(propertyLabel));
                 propertyWidth = Mathf.Max(propertyWidth, Mathf.Clamp(propertySize.x + ColumnTextPadding, PropColumnWidthMin, PropColumnWidthMax));
@@ -634,6 +645,331 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             return null; // not a component-typed binding (rare) -> fall back to the path text
         }
 
+        /// <summary>Whether every binding of a state's clip currently holds the same value the live
+        /// avatar scene has for it (same read as the toggle menu: AnimationUtility.GetFloatValue for
+        /// curves, the renderer's current material for swaps). Rows without a value in this state (no
+        /// curve) or rows that can't be scene-read (PPtr references) are ignored.
+        /// When differences is non-null, each row whose clip value differs from the scene (or whose
+        /// scene value can't be read) is listed for the header tooltip.</summary>
+        private static bool StateMatchesScene(MultiToggleInfo info, MultiToggleStateEntry entry, Transform avatarRoot, StringBuilder differences = null)
+        {
+            if (avatarRoot == null)
+                return false;
+
+            var bindings = AnimationUtility.GetCurveBindings(entry.clip);
+            var objectBindings = AnimationUtility.GetObjectReferenceCurveBindings(entry.clip);
+            var allMatch = true;
+
+            foreach (var row in info.rows)
+            {
+                row.perState.TryGetValue(entry.clip.GetInstanceID(), out var cell);
+                if (!cell.hasValue)
+                    continue; // no value in this state -> nothing to compare
+
+                if (row.isMaterialSwap)
+                {
+                    var keyframes = AnimationUtility.GetObjectReferenceCurve(entry.clip, FindBinding(objectBindings, row));
+                    var clipMaterial = keyframes == null || keyframes.Length == 0 ? cell.reference : keyframes[keyframes.Length - 1].value;
+                    var current = GetCurrentMaterialAt(avatarRoot, row);
+                    if (current != clipMaterial)
+                    {
+                        allMatch = false;
+                        differences?.AppendLine($"{row.path} | {row.propertyName}: clip={(clipMaterial != null ? clipMaterial.name : "null")} scene={(current != null ? current.name : "null/unreadable")}");
+                    }
+                }
+                else if (row.isObjectReference || cell.isPPtr)
+                {
+                    continue; // other reference rows: no reliable scene value to compare
+                }
+                else
+                {
+                    var binding = FindBinding(bindings, row);
+                    if (binding.path == null)
+                        continue;
+
+                    if (!TryGetSceneFloatValue(avatarRoot, binding, out var sceneValue))
+                    {
+                        allMatch = false;
+                        differences?.AppendLine($"{row.path} | {row.propertyName}: scene value unreadable");
+                        continue;
+                    }
+
+                    if (!Mathf.Approximately(GetCellCurveValue(entry.clip, binding), sceneValue))
+                    {
+                        allMatch = false;
+                        differences?.AppendLine($"{row.path} | {row.propertyName}: clip={FormatValue(GetCellCurveValue(entry.clip, binding))} scene={FormatValue(sceneValue)}");
+                    }
+                }
+            }
+
+            return allMatch;
+        }
+
+        /// <summary>Find the clip binding that matches a row's path, property &amp; type. Default has a
+        /// null path when nothing matched.</summary>
+        private static EditorCurveBinding FindBinding(EditorCurveBinding[] bindings, BindingRow row)
+        {
+            foreach (var binding in bindings)
+            {
+                if (binding.path == row.path && binding.propertyName == row.propertyName && binding.type == row.bindType)
+                    return binding;
+            }
+            return default;
+        }
+
+        // scene value read helpers -------------------------------------------------------------------
+
+        private const string MaterialPropertyPrefix = "material.";
+
+        /// <summary>The property name minus its last segment ("material._Color.x" -> "material._Color",
+        /// "m_LocalPosition.y" -> "m_LocalPosition"); null when the name has no dot.</summary>
+        private static string GetParentPropertyName(string propertyName)
+        {
+            int dotIndex = propertyName.LastIndexOf('.');
+            return dotIndex > 0 ? propertyName.Substring(0, dotIndex) : null;
+        }
+
+        /// <summary>Read the live scene's float value for a curve binding, falling back from the direct
+        /// scalar read (AnimationUtility.GetFloatValue) to blendshape weights, serialized properties,
+        /// then "material."-routed shader properties.</summary>
+        private static bool TryGetSceneFloatValue(Transform avatarRoot, EditorCurveBinding binding, out float value)
+        {
+            var target = ResolveBindingTargetFromBinding(avatarRoot, binding);
+            var gameObject = (target as Component)?.gameObject ?? (target as GameObject);
+            if (gameObject == null)
+            {
+                value = 0f;
+                return false;
+            }
+
+            if (AnimationUtility.GetFloatValue(gameObject, binding, out value))
+                return true;
+
+            if (TryGetBlendShapeValue(gameObject, binding, out value))
+                return true;
+
+            if (TryGetSerializedPropertyValue(avatarRoot, binding, out value))
+                return true;
+
+            var propertyName = binding.propertyName;
+
+            // "material."-prefixed bindings first: the prefix contains a dot, so the parent-name branch
+            // would mistreat "material" as the parent. Strip it, then split off a single-letter channel
+            // suffix if present ("material._Color.r" -> property "_Color", channel "r").
+            if (propertyName.StartsWith(MaterialPropertyPrefix) && propertyName.Length > MaterialPropertyPrefix.Length)
+            {
+                var shaderProperty = propertyName.Substring(MaterialPropertyPrefix.Length);
+                string channelSuffix = null;
+                int dotIndex = shaderProperty.LastIndexOf('.');
+                if (dotIndex > 0 && shaderProperty.Length - dotIndex - 1 == 1)
+                {
+                    channelSuffix = shaderProperty.Substring(dotIndex + 1);
+                    shaderProperty = shaderProperty.Substring(0, dotIndex);
+                }
+                return TryGetMaterialShaderPropertyValue(avatarRoot, binding.path, channelSuffix, shaderProperty, out value);
+            }
+
+            var parentName = GetParentPropertyName(propertyName);
+            if (parentName != null)
+            {
+                if (TryGetMaterialShaderPropertyValue(avatarRoot, binding.path, GetChannelSuffix(propertyName), parentName, out value))
+                    return true;
+
+                // plain serialized field (m_LocalPosition.x -> m_LocalPosition)
+                var parentBinding = new EditorCurveBinding
+                {
+                    path = binding.path,
+                    type = binding.type,
+                    propertyName = parentName,
+                };
+                return TryGetSerializedPropertyValue(avatarRoot, parentBinding, out value);
+            }
+
+            return TryGetSerializedPropertyValue(avatarRoot, binding, out value);
+        }
+
+        /// <summary>The single-letter channel suffix after the last dot ("m_LocalPosition.x" -> "x"),
+        /// null when the last segment isn't a single letter or there's no dot.</summary>
+        private static string GetChannelSuffix(string propertyName)
+        {
+            int dotIndex = propertyName.LastIndexOf('.');
+            return dotIndex >= 0 && propertyName.Length - dotIndex - 1 == 1 ? propertyName.Substring(dotIndex + 1) : null;
+        }
+
+        /// <summary>Read a blendshape's current weight for a "blendShape.NAME"-shaped binding, searching
+        /// every SkinnedMeshRenderer on the target GameObject (the binding's type may be the renderer,
+        /// its GameObject, or the Transform). False for other names or when no renderer has the shape.</summary>
+        private static bool TryGetBlendShapeValue(GameObject gameObject, EditorCurveBinding binding, out float value)
+        {
+            value = 0f;
+            if (gameObject == null)
+                return false;
+
+            const string prefix = "blendShape.";
+            var shapeName = binding.propertyName;
+            if (!shapeName.StartsWith(prefix) || shapeName.Length == prefix.Length)
+                return false;
+            shapeName = shapeName.Substring(prefix.Length);
+
+            var renderers = gameObject.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+            foreach (var renderer in renderers)
+            {
+                var mesh = renderer.sharedMesh;
+                var shapeIndex = mesh != null ? mesh.GetBlendShapeIndex(shapeName) : -1;
+                if (shapeIndex < 0)
+                    continue;
+
+                value = renderer.GetBlendShapeWeight(shapeIndex);
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>Read a shader property's current float value from the materials of the renderer at
+        /// the binding's path. `propertySuffix` is the plain shader property name ("_Color"); the
+        /// binding suffix ("r", "x", or null for whole-property/color/float curves) decides which
+        /// channel of Color/Vector values is compared, and whether a plain float is readable at all.</summary>
+        private static bool TryGetMaterialShaderPropertyValue(Transform avatarRoot, string path, string propertySuffix, string propertyName, out float value)
+        {
+            value = 0f;
+            if (ResolveBindingTarget(avatarRoot, new BindingRow { path = path, bindType = typeof(Renderer) }) is not Renderer renderer)
+                return false;
+
+            var materials = renderer.sharedMaterials; // cached: the property returns a copy per access
+            foreach (var material in materials)
+            {
+                if (material == null || !material.HasProperty(propertyName))
+                    continue;
+
+                if (string.IsNullOrEmpty(propertySuffix))
+                {
+                    // whole-property curve: only float properties have a readable scalar here -
+                    // color/vector curves always carry per-channel suffixes, so a root-level curve
+                    // without a suffix only ever binds a plain float property.
+                    value = material.GetFloat(propertyName);
+                    return true;
+                }
+
+                switch (propertySuffix)
+                {
+                    case "r":
+                        value = material.GetColor(propertyName).r;
+                        return true;
+                    case "g":
+                        value = material.GetColor(propertyName).g;
+                        return true;
+                    case "b":
+                        value = material.GetColor(propertyName).b;
+                        return true;
+                    case "a":
+                        value = material.GetColor(propertyName).a;
+                        return true;
+                    case "x":
+                        value = material.GetVector(propertyName).x;
+                        return true;
+                    case "y":
+                        value = material.GetVector(propertyName).y;
+                        return true;
+                    case "z":
+                        value = material.GetVector(propertyName).z;
+                        return true;
+                    case "w":
+                        value = material.GetVector(propertyName).w;
+                        return true;
+                }
+            }
+            return false; // no material on the renderer has the property
+        }
+
+        /// <summary>Read a serialized scalar field for a curve binding on the avatar. Handles GameObject-typed
+        /// bindings (activeSelf), material slots (m_Materials.Array.data[N]) and plain component properties.</summary>
+        private static bool TryGetSerializedPropertyValue(Transform avatarRoot, EditorCurveBinding binding, out float value)
+        {
+            value = 0f;
+
+            // GameObject-typed bindings (m_IsActive) bind to the GameObject itself - FindProperty can't see it there
+            if (binding.type == typeof(GameObject))
+            {
+                var transform = FindTransformByAvatarPath(avatarRoot, binding.path);
+                if (transform == null)
+                    return false;
+                value = transform.gameObject.activeSelf ? 1f : 0f;
+                return true;
+            }
+
+            var target = ResolveBindingTargetFromBinding(avatarRoot, binding);
+            if (target == null)
+                return false;
+
+            int slotStart = binding.propertyName.IndexOf('[');
+            if (slotStart >= 0)
+            {
+                int slotEnd = binding.propertyName.IndexOf(']');
+                if (slotEnd > slotStart
+                    && int.TryParse(binding.propertyName.Substring(slotStart + 1, slotEnd - slotStart - 1), out var slot)
+                    && target is Renderer renderer)
+                {
+                    var materials = renderer.sharedMaterials; // cached: the property returns a copy per access
+                    if (slot >= 0 && slot < materials.Length && materials[slot] != null)
+                    {
+                        var so = new SerializedObject(target);
+                        var slots = so.FindProperty(binding.propertyName.Substring(0, slotStart));
+                        if (slots != null && slot < slots.arraySize)
+                        {
+                            var element = slots.GetArrayElementAtIndex(slot).objectReferenceValue;
+                            value = element != null ? element.GetInstanceID() : 0f;
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            var serialized = new SerializedObject(target);
+            var property = serialized.FindProperty(binding.propertyName);
+            return property != null && TryReadSerializedFloat(property, out value);
+        }
+
+        private static bool TryReadSerializedFloat(SerializedProperty property, out float value)
+        {
+            switch (property.propertyType)
+            {
+                case SerializedPropertyType.Float:
+                    value = property.floatValue;
+                    return true;
+                case SerializedPropertyType.Integer:
+                    value = property.intValue;
+                    return true;
+                case SerializedPropertyType.Boolean:
+                    value = property.boolValue ? 1f : 0f;
+                    return true;
+                default:
+                    value = 0f;
+                    return false;
+            }
+        }
+
+        private static UnityEngine.Object ResolveBindingTargetFromBinding(Transform avatarRoot, EditorCurveBinding binding)
+        {
+            var row = new BindingRow { path = binding.path, bindType = binding.type };
+            return ResolveBindingTarget(avatarRoot, row);
+        }
+
+        /// <summary>The live scene's current material at the bound renderer's slot for a material swap
+        /// binding (slot index parsed from the "m_Materials.Array.data[N]" property name).</summary>
+        private static Material GetCurrentMaterialAt(Transform avatarRoot, BindingRow row)
+        {
+            if (ResolveBindingTarget(avatarRoot, row) is not Renderer renderer)
+                return null;
+
+            int start = row.propertyName.IndexOf('[');
+            int end = row.propertyName.IndexOf(']');
+            int slot = start >= 0 && end > start && int.TryParse(row.propertyName.Substring(start + 1, end - start - 1), out var parsed) ? parsed : 0;
+
+            var materials = renderer.sharedMaterials; // cached: the property returns a copy per access
+            return slot >= 0 && slot < materials.Length ? materials[slot] : null;
+        }
+
         /// <summary>Get the layout rect for one row of the table (a single GetRect call for the whole row).</summary>
         private static Rect GetTableRowRect(float width)
         {
@@ -666,17 +1002,27 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             float headerX = headerCell.x + pathWidth + ColumnPadding;
             GUI.Label(new Rect(headerX, headerCell.y, propertyWidth, headerCell.height), "Property", EditorStyles.boldLabel);
             headerX += propertyWidth + ColumnPadding;
+            var sceneDifferences = new StringBuilder();
             for (int i = 0; i < info.states.Count; i++)
             {
                 var entry = info.states[i];
+                var matchesScene = StateMatchesScene(info, entry, avatarRoot, sceneDifferences);
+                var stateLabel = $"{GetShortStateName(info.states, entry.name)} ({entry.toggleId})";
+                var diffText = sceneDifferences.ToString();
+                sceneDifferences.Clear();
+                var diffTooltip = diffText.Length > 0 ? Environment.NewLine + "Differs from scene:" + Environment.NewLine + diffText : Environment.NewLine + "All values match the current scene";
                 var tooltip = info.kind == ToggleKind.StateMachine
-                    ? $"State: {entry.name}{Environment.NewLine}Value: {entry.toggleId}{Environment.NewLine}Clip: {entry.clip.name}{Environment.NewLine}Right-click: apply this clip's values to the avatar"
-                    : $"Blend Tree: {info.treeStateName}{Environment.NewLine}Clip: {entry.name}{Environment.NewLine}Threshold: {entry.toggleId} (parameter: {info.toggleParameter}){Environment.NewLine}Right-click: apply this clip's values to the avatar";
-                var headerContent = new GUIContent($"{GetShortStateName(info.states, entry.name)} ({entry.toggleId})", tooltip);
+                    ? $"State: {entry.name}{Environment.NewLine}Value: {entry.toggleId}{Environment.NewLine}Clip: {entry.clip.name}{Environment.NewLine}Right-click: apply this clip's values to the avatar{diffTooltip}"
+                    : $"Blend Tree: {info.treeStateName}{Environment.NewLine}Clip: {entry.name}{Environment.NewLine}Threshold: {entry.toggleId} (parameter: {info.toggleParameter}){Environment.NewLine}Right-click: apply this clip's values to the avatar{diffTooltip}";
+                var headerContent = new GUIContent(stateLabel, tooltip);
                 var stateHeaderRect = new Rect(headerX, headerCell.y, columnWidths[i], headerCell.height);
-                GUI.Label(stateHeaderRect, headerContent, EditorStyles.boldLabel);
 
-                // right-clicking the column header bakes this state's clip into the live avatar (values at t=0)
+                var previousColor = GUI.contentColor;
+                if (matchesScene)
+                    GUI.contentColor = SceneMatchHeaderColor;
+                GUI.Label(stateHeaderRect, headerContent, EditorStyles.boldLabel);
+                GUI.contentColor = previousColor;
+
                 if (Event.current.type == EventType.ContextClick && stateHeaderRect.Contains(Event.current.mousePosition))
                 {
                     Event.current.Use();
@@ -702,8 +1048,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
         {
             var cellRect = GetTableCellRect(rowRect);
 
-            // the path column is the object the binding binds to (transform itself, or the bound component
-            // on that transform, when it resolves), else the raw path text
             var pathContent = GetPathContent(row.path);
             var typeName = row.bindType == null ? "Unknown"
                 : row.bindType == typeof(Transform) || row.bindType == typeof(GameObject) ? row.bindType.Name
@@ -715,7 +1059,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             UnityEngine.Object boundObject = ResolveBindingTarget(avatarRoot, row);
             if (boundObject != null)
             {
-                // display only: disabled so the reference can't be swapped
                 using (new EditorGUI.DisabledScope(true))
                 {
                     EditorGUI.ObjectField(pathCell, boundObject, boundObject.GetType(), false);
@@ -727,8 +1070,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                 GUI.Label(pathCell, pathTooltip);
             }
 
-            // a source-slot curve of a VRC constraint shows the label with the source transform's name in
-            // place of the slot; the tooltip keeps the raw property + full path
             var sourcePath = TryGetConstraintSourceTooltip(avatarRoot, row, out var sourceLabel, out var sourceTransform);
             var propertyLabel = sourceLabel ?? row.propertyName;
             var propertyTooltip = sourceLabel != null ? $"{row.propertyName}{Environment.NewLine}{sourcePath}" : null;
@@ -760,7 +1101,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                 {
                     if (row.isMaterialSwap)
                     {
-                        // material swap binding: editable material field, writes the object reference curve into the clip
                         SetRectTooltip(columnRect, $"Change '{row.propertyName}' in '{entry.name}'");
                         var material = EditorGUI.ObjectField(columnRect, cell.reference as Material, typeof(Material), false);
                         if (material != cell.reference)
@@ -768,7 +1108,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                     }
                     else
                     {
-                        // display only: the field shows the referenced asset, disabled so it can't write into the clip
                         using (new EditorGUI.DisabledScope(true))
                         {
                             EditorGUI.ObjectField(columnRect, cell.reference, typeof(UnityEngine.Object), false);
@@ -792,7 +1131,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                         if (float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
                             SetClipCellValue(entry.clip, row, parsed);
                         else
-                            GUI.FocusControl(null); // invalid number: clear the field so it shows the real value again
+                            GUI.FocusControl(null);
                     }
                 }
 
@@ -815,18 +1154,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
         /// </summary>
         private void SetClipCellValue(AnimationClip clip, BindingRow row, float value)
         {
-            var bindings = AnimationUtility.GetCurveBindings(clip);
-            EditorCurveBinding binding = default;
-            for (int i = 0; i < bindings.Length; i++)
-            {
-                if (bindings[i].path == row.path
-                    && bindings[i].propertyName == row.propertyName
-                    && bindings[i].type == row.bindType)
-                {
-                    binding = bindings[i];
-                    break;
-                }
-            }
+            var binding = FindBinding(AnimationUtility.GetCurveBindings(clip), row);
             if (binding.path == null)
             {
                 Debug.LogWarning($"[AV3 Toggle Multi] No matching curve binding '{row.propertyName}' in {clip.name}");
@@ -840,7 +1168,6 @@ namespace d4rkpl4y3r.AV3ToggleUtil
                 return;
             }
 
-            // copy the keys, flatten them, then hand back a fresh curve so the undo snapshot stays valid
             var keys = curve.keys;
             var newKeys = new UnityEngine.Keyframe[keys.Length];
             for (int k = 0; k < keys.Length; k++)
@@ -863,18 +1190,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
         /// </summary>
         private void SetClipObjectReferenceValue(AnimationClip clip, BindingRow row, UnityEngine.Object value)
         {
-            var bindings = AnimationUtility.GetObjectReferenceCurveBindings(clip);
-            EditorCurveBinding binding = default;
-            for (int i = 0; i < bindings.Length; i++)
-            {
-                if (bindings[i].path == row.path
-                    && bindings[i].propertyName == row.propertyName
-                    && bindings[i].type == row.bindType)
-                {
-                    binding = bindings[i];
-                    break;
-                }
-            }
+            var binding = FindBinding(AnimationUtility.GetObjectReferenceCurveBindings(clip), row);
             if (binding.path == null)
             {
                 Debug.LogWarning($"[AV3 Toggle Multi] No matching object reference binding '{row.propertyName}' in {clip.name}");
