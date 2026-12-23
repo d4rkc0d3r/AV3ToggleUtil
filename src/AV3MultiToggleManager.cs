@@ -1081,7 +1081,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil
             else
                 GUI.Label(propertyRect, propertyLabel);
 
-            if (sourceTransform != null && ClickableLastRect())
+            if (sourceTransform != null && ClickableRect(propertyRect))
             {
                 EditorGUIUtility.PingObject(sourceTransform.gameObject);
             }

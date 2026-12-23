@@ -460,7 +460,16 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
         /// </summary>
         public static bool ClickableLastRect(string tooltip = null)
         {
-            var rect = GUILayoutUtility.GetLastRect();
+            return ClickableRect(GUILayoutUtility.GetLastRect(), tooltip);
+        }
+
+        /// <summary>
+        /// Whether the given rect was left-clicked in this event (the click is consumed when it was),
+        /// with a link cursor for hover feedback. When <paramref name="tooltip"/> is given, it is
+        /// applied to the rect as a hover tooltip (drawn over the rect).
+        /// </summary>
+        public static bool ClickableRect(Rect rect, string tooltip = null)
+        {
             if (!string.IsNullOrEmpty(tooltip))
                 EditorGUI.LabelField(rect, new GUIContent("", tooltip));
             EditorGUIUtility.AddCursorRect(rect, MouseCursor.Link);
