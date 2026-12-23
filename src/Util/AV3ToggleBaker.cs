@@ -852,6 +852,7 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
         private class AV3ToggleBakerPopup : EditorWindow
         {
             private const int MaxLines = 50;
+            private const float WindowWidth = 520f;
 
             private string _clipName;
             private Analysis _analysis;
@@ -860,22 +861,32 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
 
             public static void Show(string clipName, Analysis analysis, Action<BakeDecision> onDecide)
             {
+                // grab the anchor window BEFORE anything else: showing the popup (or creating
+                // the window at all) steals focus, which would make focusedWindow this popup
+                var owner = EditorWindow.focusedWindow;
+                // also before setting minSize: Unity resets the window position to (0, 0)
+                // when minSize is assigned, so any earlier positioning would be discarded
+                var anchor = owner != null ? (Rect)owner.position : new Rect(0f, 0f, Screen.width, Screen.height);
+
                 var window = CreateInstance<AV3ToggleBakerPopup>();
                 window.titleContent = new GUIContent("AV3 Toggle Bake");
                 window._clipName = clipName;
                 window._analysis = analysis;
                 window._onDecide = onDecide;
+                window.minSize = new Vector2(WindowWidth, 200f);
+
+                var height = Mathf.Clamp(analysis == null ? 240f
+                    : 120f + (analysis.UntrackedBindings.Count + analysis.UnsafeMaterials.Count + analysis.FailedBindings.Count) * 16f,
+                    240f, Mathf.Max(240f, Screen.height - 120f));
                 window.ShowPopup();
 
-                // center the popup over the main window
-                var reference = EditorWindow.focusedWindow != null && !ReferenceEquals(focusedWindow, window) ? focusedWindow : null;
-                var mainPosition = reference != null ? (Rect)reference.position : Rect.zero;
-                var size = window.position;
+                // center the popup over the anchor window (after ShowPopup, so the popup can't
+                // reposition/resize itself afterwards - Unity resets the rect on minSize changes)
                 window.position = new Rect(
-                    Mathf.Max(0, mainPosition.x + (mainPosition.width - size.width) * 0.5f),
-                    Mathf.Max(0, mainPosition.y + (mainPosition.height - size.height) * 0.5f),
-                    size.width,
-                    size.height);
+                    Mathf.Max(0f, Mathf.Min(anchor.x + (anchor.width - WindowWidth) * 0.5f, Screen.width - WindowWidth)),
+                    Mathf.Max(0f, Mathf.Min(anchor.y + (anchor.height - height) * 0.5f, Screen.height - height)),
+                    WindowWidth,
+                    height);
             }
 
             private void OnGUI()
@@ -913,11 +924,11 @@ namespace d4rkpl4y3r.AV3ToggleUtil.Util
                     for (int i = 0; i < Mathf.Min(_analysis.UnsafeMaterials.Count, MaxLines); i++)
                     {
                         var conflict = _analysis.UnsafeMaterials[i];
-                        EditorGUILayout.BeginHorizontal();
-                        EditorGUILayout.LabelField(conflict.Material != null ? conflict.Material.name : "(null)", GUILayout.Width(120f));
-                        EditorGUILayout.SelectableLabel(string.Join(", ", conflict.Properties), GUILayout.Height(EditorGUIUtility.singleLineHeight));
+                        EditorGUILayout.BeginVertical(EditorStyles.helpBox);
+                        EditorGUILayout.LabelField(conflict.Material != null ? conflict.Material.name : "(null)", EditorStyles.boldLabel);
+                        EditorGUILayout.SelectableLabel(string.Join(", ", conflict.Properties), EditorStyles.wordWrappedMiniLabel);
                         EditorGUILayout.LabelField(string.Join("; ", conflict.Reasons), EditorStyles.wordWrappedMiniLabel);
-                        EditorGUILayout.EndHorizontal();
+                        EditorGUILayout.EndVertical();
                     }
                     if (_analysis.UnsafeMaterials.Count > MaxLines)
                         EditorGUILayout.LabelField($"...and {_analysis.UnsafeMaterials.Count - MaxLines} more");
